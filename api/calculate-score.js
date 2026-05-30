@@ -1,5 +1,8 @@
 const HORIZON_URL = "https://horizon-testnet.stellar.org";
-const MIN_TX_REQUIRED = 30;
+// Para entornos de testnet reducimos el requisito para facilitar pruebas
+const MIN_TX_REQUIRED = 3;
+// Límite máximo de registros históricos a analizar (mejora estabilidad del score)
+const HISTORY_LIMIT = 30;
 
 // --- MOTOR DE REPUTACIÓN CALIBRADO (3000 XLM = 50 PTS) ---
 function computeFinancialReputation(history, totalBalance) {
@@ -83,22 +86,21 @@ function computeFinancialReputation(history, totalBalance) {
 // --- LECTOR DE 30 REGISTROS REALES ---
 async function getCleanHistory(userAddress) {
   try {
-    const response = await fetch(`${HORIZON_URL}/accounts/${userAddress}/effects?limit=120&order=desc`);
+    // Leemos efectos y mapeamos account_credited/account_debited a deposit/withdrawal.
+    const response = await fetch(`${HORIZON_URL}/accounts/${userAddress}/effects?limit=${HISTORY_LIMIT}&order=desc`);
     if (!response.ok) return [];
-    
+
     const data = await response.json();
-    
-    return data._embedded.records
-      .filter(op => 
-        (op.type === 'account_debited' || op.type === 'account_credited') && 
-        parseFloat(op.amount) >= 1.0 // Ignoramos spam/polvo
-      )
-      .map(op => ({
+
+    return (data._embedded.records || [])
+      .filter((op) => (op.type === 'account_debited' || op.type === 'account_credited' || op.type === 'contract_credited') && Number(op.amount) > 0)
+      .map((op) => ({
         amount: parseFloat(op.amount),
-        type: op.type === 'account_debited' ? "deposit" : "withdrawal",
-        date: new Date(op.created_at)
+        // account_credited or contract_credited => deposit; account_debited => withdrawal
+        type: (op.type === 'account_credited' || op.type === 'contract_credited') ? 'deposit' : 'withdrawal',
+        date: new Date(op.created_at),
       }))
-      .slice(0, MIN_TX_REQUIRED); // Leemos exactamente las últimas 30 transacciones relevantes
+      .slice(0, HISTORY_LIMIT);
   } catch (e) {
     return [];
   }
@@ -113,13 +115,29 @@ export default async function handler(req, res) {
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
-  const { address, totalDeposited } = req.body;
+  const { address, totalDeposited: clientTotalDeposited } = req.body;
   if (!address) return res.status(400).json({ error: "Wallet requerida" });
 
   try {
     const history = await getCleanHistory(address);
-    // Usamos el balance actual que viene del contrato (totalDeposited)
-    const result = computeFinancialReputation(history, Number(totalDeposited) || 0);
+
+    // Preferimos usar el total enviado por cliente; si no, intentamos leer on-chain.
+    let effectiveTotal = Number(clientTotalDeposited) || 0;
+    if (!effectiveTotal || effectiveTotal <= 0) {
+      try {
+        const resp = await fetch(`${HORIZON_URL}/accounts/${address}`);
+        if (resp.ok) {
+          const acct = await resp.json();
+          const native = (acct.balances || []).find((b) => b.asset_type === 'native');
+          effectiveTotal = Number(native?.balance) || effectiveTotal;
+        }
+      } catch (e) {
+        // fallback a 0
+      }
+    }
+
+    // Clamp a 0 para evitar valores negativos que corrompan retentionRate
+    const result = computeFinancialReputation(history, Math.max(0, Number(effectiveTotal) || 0));
     
     return res.status(200).json(result);
   } catch (error) {

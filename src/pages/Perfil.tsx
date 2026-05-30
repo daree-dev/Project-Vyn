@@ -9,6 +9,7 @@ import WalletSetupModal from "@/components/WalletSetupModal";
 import NFTModal from "@/components/NFTModal";
 import logoVin from "@/assets/logo-vin.png";
 import { toast } from "@/hooks/use-toast";
+import { requestAccess } from "@stellar/freighter-api";
 
 const Perfil = () => {
   const navigate = useNavigate();
@@ -149,14 +150,50 @@ const Perfil = () => {
         });
         const data = await response.json();
         if (data.score !== undefined) {
-          setRiskData(prev => ({ ...prev, score: data.score }));
-
           const eligibility = data?.eligibility || {};
           setHistoryGate({
             historyCount: Number(eligibility?.historyCount) || 0,
             minHistoryRequired: Number(eligibility?.minHistoryRequired) || 30,
             isHistoryEligible: Boolean(eligibility?.isHistoryEligible),
           });
+
+          // Sync on-chain tier/credit after computing score so UI matches backend state
+          try {
+            const tierResponse = await fetch(`/api/get-available-credit`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ userAddress: walletAddress })
+            });
+
+            let blockchainTier = 0;
+            let blockchainTierName = "Bronce";
+            let blockchainAvailableCredit = 0;
+
+            if (tierResponse.ok) {
+              const tierData = await tierResponse.json();
+              if (tierData.success) {
+                blockchainTier = Number(tierData.tier) || 0;
+                blockchainTierName = tierData.tierName || blockchainTierName;
+                blockchainAvailableCredit = tierData.availableCredit || 0;
+                setNftTier(blockchainTierName);
+                setAvailableCredit(blockchainAvailableCredit);
+              }
+            }
+
+            // Map tier to base score (same mapping used in ProgressRing)
+            const tierToScore: Record<number, number> = { 0: 0, 1: 50, 2: 150, 3: 500, 4: 1000 };
+            const baseScoreFromNFT = tierToScore[blockchainTier] || 0;
+
+            const dynamicScore = Number(data.score) || 0;
+            const finalScore = Math.max(baseScoreFromNFT, dynamicScore);
+
+            setRiskData(prev => ({ ...prev, score: finalScore, tier: blockchainTier }));
+
+          } catch (err) {
+            console.warn('Error sincronizando tier despues de score:', err);
+            // Fallback: set dynamic score
+            setRiskData(prev => ({ ...prev, score: data.score }));
+          }
         }
       } catch (error) {
         console.error("Error sincronizando matemáticas:", error);
@@ -195,6 +232,15 @@ const Perfil = () => {
   const canMintUpgrade = eligibleTier > currentTier;
   const mintButtonDisabled = isMinting || !walletAddress || Number(onChainXLM) === 0 || !canMintUpgrade;
 
+  const tierNumberToName = (n: number) => {
+    if (n === 4) return 'Platino';
+    if (n === 3) return 'Diamante';
+    if (n === 2) return 'Oro';
+    if (n === 1) return 'Plata';
+    return 'Bronce';
+  };
+  const claimableTierName = tierNumberToName(eligibleTier);
+
   const mintButtonText = (() => {
     if (isMinting) return "Firmando en Soroban...";
     if (!walletAddress) return "Conecta tu wallet para mintear";
@@ -208,6 +254,10 @@ const Perfil = () => {
     if (!walletAddress) return;
     setIsMinting(true);
     try {
+      // 1) Solo validamos que la wallet conectada sea la misma en Freighter.
+      const access = await requestAccess();
+      if (!access?.address || access.address !== walletAddress) throw new Error("Conecta la misma wallet en Freighter");
+
       const response = await fetch(`/api/evaluate-and-mint`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -215,10 +265,16 @@ const Perfil = () => {
           userAddress: walletAddress, 
           totalVolume: Number(onChainXLM),
           depositCount: Number(onChainXLM) > 0 ? 1 : 0,
-          deposits: [{ amount: Number(onChainXLM), daysAgo: 0 }],
+          deposits: [{ amount: Number(onChainXLM), daysAgo: 0 }]
         })
       });
-      const data = await response.json();
+      const raw = await response.text();
+      let data: any;
+      try {
+        data = raw ? JSON.parse(raw) : null;
+      } catch {
+        throw new Error(raw || "Respuesta no valida del servidor");
+      }
       if (response.ok && data.status === "minted") {
         const mintedLevel = data.tierName || nftTier;
         const mintedTier = Number(data.tier) || 0;
@@ -306,11 +362,17 @@ const Perfil = () => {
               {loadingProfile ? "..." : availableCredit}
             </p>
             <p className="text-[10px] text-emerald-600/80 font-bold uppercase tracking-wider">Crédito XLM</p>
+            {canMintUpgrade && (
+              <div className="mt-2 text-xs font-semibold text-emerald-800">Reclamar NFT {claimableTierName} disponible</div>
+            )}
           </div>
 
           <div className="card-elevated p-4 text-center bg-primary/5 border border-primary/20">
             <Shield className="w-4 h-4 text-primary mx-auto mb-1.5" />
             <p className="text-lg font-bold text-primary">{loadingProfile ? "..." : nftTier}</p>
+            {canMintUpgrade && (
+              <p className="text-[11px] text-primary/80 font-medium mt-1">Eligible: {claimableTierName}</p>
+            )}
             <p className="text-[10px] text-primary/80 font-semibold uppercase tracking-wider">Nivel NFT</p>
           </div>
         </div>

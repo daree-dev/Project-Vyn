@@ -5,11 +5,14 @@ import {
   Networks, 
   Operation, 
   BASE_FEE, 
-  nativeToScVal 
+  nativeToScVal,
+  Transaction
 } from "@stellar/stellar-sdk";
 import dotenv from "dotenv";
 
 dotenv.config();
+
+const HORIZON_URL = "https://horizon-testnet.stellar.org";
 
 const RPC_URL = "https://soroban-testnet.stellar.org";
 const server = new rpc.Server(RPC_URL);
@@ -108,7 +111,21 @@ export default async function handler(req, res) {
     ? deposits.reduce((acc, d) => acc + (Number(d?.amount) || 0), 0)
     : 0;
 
-  const effectiveTotalVolume = Number(totalVolume) || fallbackVolumeFromDeposits;
+  let effectiveTotalVolume = Number(totalVolume) || fallbackVolumeFromDeposits;
+
+  // Si el cliente no provee un volumen válido, intentamos leer el saldo on-chain como fuente de verdad
+  if (!effectiveTotalVolume || effectiveTotalVolume <= 0) {
+    try {
+      const resp = await fetch(`${HORIZON_URL}/accounts/${userAddress}`);
+      if (resp.ok) {
+        const acct = await resp.json();
+        const native = (acct.balances || []).find(b => b.asset_type === 'native');
+        effectiveTotalVolume = Number(native?.balance) || effectiveTotalVolume;
+      }
+    } catch (e) {
+      // Si falla la consulta on-chain, usamos el fallback calculado desde 'deposits'
+    }
+  }
 
   let tier;
   let tierName;

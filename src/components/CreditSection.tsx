@@ -13,11 +13,23 @@ import {
   nativeToScVal, 
   TransactionBuilder 
 } from "@stellar/stellar-sdk";
-import { requestAccess, signTransaction } from "@stellar/freighter-api";
+import { walletAdapter } from "@/wallet";
 
-const LENDING_CONTRACT_ID =
-  import.meta.env.VITE_LENDING_CONTRACT_ID ||
-  "CDNF6NGNB7RG7QLZYPMWROVSV3VRVWX2FRZQTNT3Y2GRBNWJP3GEBONV";
+const getLendingContractId = () => {
+  const contractId = import.meta.env.VITE_LENDING_CONTRACT_ID?.trim();
+
+  if (!contractId) {
+    throw new Error("Falta configurar VITE_LENDING_CONTRACT_ID");
+  }
+
+  try {
+    new Contract(contractId);
+  } catch {
+    throw new Error("VITE_LENDING_CONTRACT_ID no es un contract ID válido");
+  }
+
+  return contractId;
+};
 
 const CreditSection = () => {
   const { creditWithdrawn, withdrawCredit, deposits } = useApp();
@@ -143,8 +155,7 @@ const CreditSection = () => {
     setLoadingTx(true);
     setErrorMsg(null); // Limpiamos errores previos
     try {
-      const accessResponse = await requestAccess();
-      const userAddress = accessResponse.address;
+      const userAddress = await walletAdapter.connect();
       if (!userAddress) throw new Error("Debes conectar tu billetera Freighter");
 
       // 🛡️ CANDADO: Validamos que use la cuenta correcta
@@ -155,11 +166,12 @@ const CreditSection = () => {
 
       const server = new rpc.Server("https://soroban-testnet.stellar.org");
       const networkPassphrase = Networks.TESTNET;
+      const lendingContractId = getLendingContractId();
 
       const amountInStroops = BigInt(creditData.limit) * BigInt(10_000_000);
       const months = 1; 
 
-      const contract = new Contract(LENDING_CONTRACT_ID);
+      const contract = new Contract(lendingContractId);
       const operation = contract.call(
         "request_loan",
         new Address(userAddress).toScVal(),
@@ -174,13 +186,9 @@ const CreditSection = () => {
         .build();
 
       const preparedTx = await server.prepareTransaction(tx);
-      const signResponse = await signTransaction(preparedTx.toXDR(), { networkPassphrase });
+      const signedXdr = await walletAdapter.sign(preparedTx.toXDR(), networkPassphrase);
       
-      if (signResponse.error || !signResponse.signedTxXdr) {
-         throw new Error("Transacción cancelada en Freighter.");
-      }
-
-      const signedTx = TransactionBuilder.fromXDR(signResponse.signedTxXdr, networkPassphrase);
+      const signedTx = TransactionBuilder.fromXDR(signedXdr, networkPassphrase);
       await server.sendTransaction(signedTx);
       
       // Reiniciamos los estados del timer
@@ -202,8 +210,7 @@ const CreditSection = () => {
     setLoadingTx(true);
     setErrorMsg(null); // Limpiamos errores previos
     try {
-      const accessResponse = await requestAccess();
-      const userAddress = accessResponse.address;
+      const userAddress = await walletAdapter.connect();
       if (!userAddress) throw new Error("Debes conectar tu billetera Freighter");
 
       // 🛡️ CANDADO: Validamos que use la cuenta correcta para pagar
@@ -214,11 +221,12 @@ const CreditSection = () => {
 
       const server = new rpc.Server("https://soroban-testnet.stellar.org");
       const networkPassphrase = Networks.TESTNET;
+      const lendingContractId = getLendingContractId();
 
       // Usamos el totalToPay para cubrir el principal + 5%
       const amountToRepay = BigInt(Math.ceil(totalToPay * 10_000_000));
 
-      const contract = new Contract(LENDING_CONTRACT_ID);
+      const contract = new Contract(lendingContractId);
       const operation = contract.call(
         "repay",
         new Address(userAddress).toScVal(),
@@ -232,13 +240,9 @@ const CreditSection = () => {
         .build();
 
       const preparedTx = await server.prepareTransaction(tx);
-      const signResponse = await signTransaction(preparedTx.toXDR(), { networkPassphrase });
+      const signedXdr = await walletAdapter.sign(preparedTx.toXDR(), networkPassphrase);
       
-      if (signResponse.error || !signResponse.signedTxXdr) {
-         throw new Error("Transacción cancelada en Freighter.");
-      }
-
-      const signedTx = TransactionBuilder.fromXDR(signResponse.signedTxXdr, networkPassphrase);
+      const signedTx = TransactionBuilder.fromXDR(signedXdr, networkPassphrase);
       await server.sendTransaction(signedTx);
       
       window.location.reload(); 

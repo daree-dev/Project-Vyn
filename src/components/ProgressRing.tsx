@@ -74,12 +74,19 @@ const ProgressRing = () => {
         fetch(`/api/calculate-score`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ address: walletAddress, totalDeposited: Number(balance) })
+          body: JSON.stringify({
+            address: walletAddress,
+            totalDeposited: Number(balance),
+          })
         })
       ]);
 
       const onChainData = await onChainRes.json();
       const scoreData = await scoreRes.json();
+
+      // DEBUG: mostrar datos en consola para diagnosticar el Ring Score
+      console.debug("[DEBUG] onChainData:", onChainData);
+      console.debug("[DEBUG] scoreData:", scoreData);
 
       const eligibility = scoreData?.eligibility || {};
       const txCount = Number(eligibility?.historyCount) || 0;
